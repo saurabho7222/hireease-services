@@ -36,6 +36,7 @@ import {
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Toaster, toast } from 'sonner';
+import { AnimatedCounter } from '@/components/animated-counter';
 import {
   trackedPlatforms,
   categories,
@@ -556,6 +557,10 @@ export default function Home() {
       <main>
         {/* Hero Section */}
         <section className="hero">
+          <div className="hero-crosshair top-left" aria-hidden="true">+</div>
+          <div className="hero-crosshair top-right" aria-hidden="true">+</div>
+          <div className="hero-crosshair bottom-left" aria-hidden="true">+</div>
+          <div className="hero-crosshair bottom-right" aria-hidden="true">+</div>
           <div className="hero-content">
             <span className="eyebrow hero-eyebrow">
               <Sparkles size={14} /> REMOTE AI TRAINING WORK · ALL PLATFORMS IN ONE FEED
@@ -635,15 +640,15 @@ export default function Home() {
             {/* Live Stats Ticker */}
             <div className="hero-stats-ticker">
               <div className="stat-card">
-                <span className="stat-num text-emerald-400">500+</span>
+                <AnimatedCounter value="500+" className="stat-num text-emerald-400" />
                 <span className="stat-label">Open roles right now</span>
               </div>
               <div className="stat-card">
-                <span className="stat-num text-emerald-400">10+</span>
+                <AnimatedCounter value="10+" className="stat-num text-emerald-400" />
                 <span className="stat-label">AI platforms tracked</span>
               </div>
               <div className="stat-card">
-                <span className="stat-num text-emerald-400">90+</span>
+                <AnimatedCounter value="90+" className="stat-num text-emerald-400" />
                 <span className="stat-label">Countries eligible</span>
               </div>
               <div className="stat-card">
@@ -1144,7 +1149,7 @@ export default function Home() {
                     <div className="domain-visual-overlay">
                       <div className="domain-visual-top">
                         <span className="domain-live-tag">Active Dispatch</span>
-                        <span className="domain-score-tag">98.7% Client Acceptance</span>
+                        <span className="domain-score-tag"><AnimatedCounter value="98.7%" /> Client Acceptance</span>
                       </div>
                       <div className="domain-visual-card">
                         <div className="domain-visual-card-icon">
@@ -1241,7 +1246,7 @@ export default function Home() {
                     <WhatsAppIcon size={24} />
                   </div>
                   <span className="community-status-pill whatsapp">
-                    <span className="status-dot"></span> 15,000+ Active Members
+                    <span className="status-dot"></span> <AnimatedCounter value="15,000+" /> Active Members
                   </span>
                 </div>
 
