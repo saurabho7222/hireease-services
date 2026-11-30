@@ -123,8 +123,13 @@ export function sites({ mockAuth = true } = {}): Plugin {
           return;
         }
 
+        const reqOrigin = request.headers.origin;
+        const isLocalOrigin = reqOrigin && (reqOrigin.includes("localhost") || reqOrigin.includes("127.0.0.1"));
+        const isLocalUrl = url.origin.includes("localhost") || url.origin.includes("127.0.0.1");
+        const isMismatched = reqOrigin && reqOrigin !== url.origin && !(isLocalOrigin && isLocalUrl);
+
         if (
-          (request.headers.origin && request.headers.origin !== url.origin) ||
+          isMismatched ||
           request.headers["sec-fetch-site"] === "cross-site"
         ) {
           respond(response, 403);

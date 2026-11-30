@@ -25,7 +25,88 @@ export async function user(){
   return { ...u, role: verifiedRole };
 }
 export class ApiError extends Error{constructor(message:string,public status=400){super(message)}}
-export function sameOrigin(r:Request){const origin=r.headers.get('origin');const secFetchSite=r.headers.get('sec-fetch-site');if(secFetchSite==='cross-site')throw new ApiError('Cross-site request is not permitted.',403);if(origin&&origin!==new URL(r.url).origin)throw new ApiError('Request origin is not permitted.',403)}
+export function sameOrigin(r: Request) {
+  const origin = r.headers.get('origin');
+  const secFetchSite = r.headers.get('sec-fetch-site');
+
+  // If no Origin header is present (same-origin navigation or internal clients)
+  if (!origin) {
+    if (secFetchSite === 'cross-site') {
+      throw new ApiError('Cross-site request is not permitted.', 403);
+    }
+    return;
+  }
+
+  let originUrl: URL;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    throw new ApiError('Invalid request origin.', 400);
+  }
+
+  // 1. Exact match with internal request URL origin
+  try {
+    const reqUrl = new URL(r.url);
+    if (originUrl.origin === reqUrl.origin) return;
+  } catch {}
+
+  // 2. Check Host and X-Forwarded-Host headers (vital behind reverse proxies like Nginx/Docker)
+  const forwardedHost = r.headers.get('x-forwarded-host');
+  const hostHeader = r.headers.get('host');
+  const candidateHosts = [
+    ...(forwardedHost ? forwardedHost.split(',').map(h => h.trim().toLowerCase()) : []),
+    ...(hostHeader ? hostHeader.split(',').map(h => h.trim().toLowerCase()) : [])
+  ];
+
+  const originHost = originUrl.host.toLowerCase();
+  const originHostname = originUrl.hostname.toLowerCase();
+
+  for (const candidate of candidateHosts) {
+    if (candidate === originHost || candidate === originHostname) {
+      return;
+    }
+  }
+
+  // 3. Localhost / Loopback equivalence (e.g. localhost:5173 vs 127.0.0.1:5173)
+  const isOriginLocal = originHostname === 'localhost' || originHostname === '127.0.0.1' || originHostname === '0.0.0.0';
+  let isReqLocal = false;
+  try {
+    const reqHostname = new URL(r.url).hostname.toLowerCase();
+    isReqLocal = reqHostname === 'localhost' || reqHostname === '127.0.0.1' || reqHostname === '0.0.0.0';
+  } catch {}
+
+  if (!isReqLocal) {
+    isReqLocal = candidateHosts.some(h =>
+      h.startsWith('localhost') || h.startsWith('127.0.0.1') || h.startsWith('0.0.0.0')
+    );
+  }
+
+  if (isOriginLocal && (isReqLocal || candidateHosts.length === 0)) {
+    return;
+  }
+
+  // 4. Configured production domains
+  const allowedDomains = [
+    'hireeaseservices.in',
+    'www.hireeaseservices.in',
+    'hireease.com',
+    'www.hireease.com'
+  ];
+
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL;
+  if (appUrl) {
+    try {
+      allowedDomains.push(new URL(appUrl).hostname.toLowerCase());
+    } catch {}
+  }
+
+  if (allowedDomains.some(d => originHostname === d || originHostname.endsWith(`.${d}`))) {
+    return;
+  }
+
+  // Otherwise, reject unauthorized cross-origin request
+  throw new ApiError('Request origin is not permitted.', 403);
+}
 export async function body(r:Request){sameOrigin(r);if(!r.headers.get('content-type')?.includes('application/json'))throw new ApiError('Send a JSON request.',415);const t=await r.text();if(t.length>40000)throw new ApiError('This request is too large.',413);try{return JSON.parse(t)}catch{throw new ApiError('Invalid request.')}}
 export async function staffUser(){
   const u=await user();
