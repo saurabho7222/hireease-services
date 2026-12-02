@@ -34,7 +34,15 @@ export async function POST(r: Request) {
       return json({ success: true, alreadyVerified: true, message: 'This email is already verified. You can sign in directly.' });
     }
 
-    await createAndSendEmailOtp(user.email, user.name, true);
+    const otpRes = await createAndSendEmailOtp(user.email, user.name, true);
+    if (!otpRes.delivered) {
+      throw new ApiError(
+        otpRes.error
+          ? `Could not send verification email: ${otpRes.error}`
+          : 'Could not send verification email. Please check your email provider configuration.',
+        502
+      );
+    }
 
     return json({
       success: true,

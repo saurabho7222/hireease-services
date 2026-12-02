@@ -553,11 +553,18 @@ export function generateOtp(): string {
   return (100000 + (bytes[0] % 900000)).toString();
 }
 
+export interface OtpDispatchResult {
+  otp: string;
+  delivered: boolean;
+  provider: string;
+  error?: string;
+}
+
 /**
  * Creates, saves, and dispatches an OTP verification code
  * If forceNew is false and an unexpired OTP exists, re-sends that OTP instead of invalidating it.
  */
-export async function createAndSendEmailOtp(email: string, name: string, forceNew = false): Promise<string> {
+export async function createAndSendEmailOtp(email: string, name: string, forceNew = false): Promise<OtpDispatchResult> {
   await ensureAuthTables();
   const d = getDb();
   const normalizedEmail = email.toLowerCase().trim();
@@ -591,12 +598,17 @@ export async function createAndSendEmailOtp(email: string, name: string, forceNe
 
     if (existing) {
       // Re-dispatch existing valid OTP so user doesn't have mismatched codes
-      await sendOtpVerificationEmail({
+      const emailRes = await sendOtpVerificationEmail({
         candidateEmail: normalizedEmail,
         candidateName: name || normalizedEmail.split('@')[0],
         otp: existing.otp
       });
-      return existing.otp;
+      return {
+        otp: existing.otp,
+        delivered: emailRes.delivered,
+        provider: emailRes.provider,
+        error: emailRes.error
+      };
     }
   }
 
@@ -614,13 +626,18 @@ export async function createAndSendEmailOtp(email: string, name: string, forceNe
   `).bind(id, normalizedEmail, otp, expiresAt, now.toISOString()).run();
 
   // Dispatch email
-  await sendOtpVerificationEmail({
+  const emailRes = await sendOtpVerificationEmail({
     candidateEmail: normalizedEmail,
     candidateName: name || normalizedEmail.split('@')[0],
     otp
   });
 
-  return otp;
+  return {
+    otp,
+    delivered: emailRes.delivered,
+    provider: emailRes.provider,
+    error: emailRes.error
+  };
 }
 
 /**

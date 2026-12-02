@@ -16,10 +16,196 @@ export interface SendOtpEmailOptions {
 
 export interface EmailResult {
   success: boolean;
+  delivered: boolean;
   emailId: string;
   recipient: string;
-  provider: 'resend' | 'outbox';
+  provider: 'resend' | 'brevo' | 'sendgrid' | 'outbox';
   error?: string;
+}
+
+interface EmailProviderConfig {
+  resendApiKey?: string;
+  resendFrom: string;
+  brevoApiKey?: string;
+  brevoFromEmail: string;
+  brevoFromName: string;
+  sendgridApiKey?: string;
+  sendgridFromEmail: string;
+}
+
+function getEnvValue(key: string): string | undefined {
+  if (typeof process !== 'undefined' && process.env?.[key]) {
+    const val = String(process.env[key]).trim();
+    if (val) return val;
+  }
+  return undefined;
+}
+
+export function getEmailProviderConfig(): EmailProviderConfig {
+  return {
+    resendApiKey: getEnvValue('RESEND_API_KEY'),
+    resendFrom: getEnvValue('RESEND_FROM_EMAIL') || getEnvValue('EMAIL_FROM') || 'HireEase Services <onboarding@resend.dev>',
+    brevoApiKey: getEnvValue('BREVO_API_KEY'),
+    brevoFromEmail: getEnvValue('BREVO_FROM_EMAIL') || getEnvValue('EMAIL_FROM') || 'noreply@hireeaseservices.in',
+    brevoFromName: getEnvValue('BREVO_FROM_NAME') || 'HireEase Services',
+    sendgridApiKey: getEnvValue('SENDGRID_API_KEY'),
+    sendgridFromEmail: getEnvValue('SENDGRID_FROM_EMAIL') || getEnvValue('EMAIL_FROM') || 'noreply@hireeaseservices.in'
+  };
+}
+
+export function isLiveEmailConfigured(): boolean {
+  const cfg = getEmailProviderConfig();
+  return Boolean(
+    (cfg.resendApiKey && cfg.resendApiKey.startsWith('re_')) ||
+    cfg.brevoApiKey ||
+    cfg.sendgridApiKey
+  );
+}
+
+async function dispatchEmail({
+  emailId,
+  recipientEmail,
+  recipientName,
+  subject,
+  htmlContent,
+  textContent
+}: {
+  emailId: string;
+  recipientEmail: string;
+  recipientName: string;
+  subject: string;
+  htmlContent: string;
+  textContent: string;
+}): Promise<EmailResult> {
+  const d = getDb();
+  const now = new Date().toISOString();
+  const cfg = getEmailProviderConfig();
+
+  let provider: EmailResult['provider'] = 'outbox';
+  let delivered = false;
+  let deliveryStatus = 'logged_outbox';
+  let errorMsg: string | undefined;
+
+  if (cfg.resendApiKey && cfg.resendApiKey.startsWith('re_')) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${cfg.resendApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: cfg.resendFrom,
+          to: [recipientEmail],
+          subject,
+          html: htmlContent,
+          text: textContent
+        })
+      });
+
+      if (res.ok) {
+        provider = 'resend';
+        delivered = true;
+        deliveryStatus = 'sent';
+      } else {
+        const errJson: any = await res.json().catch(() => ({}));
+        errorMsg = errJson?.message || errJson?.error || `Resend returned status ${res.status}`;
+        console.warn('Resend API error:', errJson);
+      }
+    } catch (err: any) {
+      errorMsg = err?.message || 'Resend network error';
+      console.warn('Resend delivery exception:', errorMsg);
+    }
+  } else if (cfg.brevoApiKey) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': cfg.brevoApiKey,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sender: { name: cfg.brevoFromName, email: cfg.brevoFromEmail },
+          to: [{ email: recipientEmail, name: recipientName }],
+          subject,
+          htmlContent,
+          textContent
+        })
+      });
+
+      if (res.ok) {
+        provider = 'brevo';
+        delivered = true;
+        deliveryStatus = 'sent';
+      } else {
+        const errJson: any = await res.json().catch(() => ({}));
+        errorMsg = errJson?.message || `Brevo returned status ${res.status}`;
+        console.warn('Brevo API error:', errJson);
+      }
+    } catch (err: any) {
+      errorMsg = err?.message || 'Brevo network error';
+      console.warn('Brevo delivery exception:', errorMsg);
+    }
+  } else if (cfg.sendgridApiKey) {
+    try {
+      const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${cfg.sendgridApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: recipientEmail, name: recipientName }] }],
+          from: { email: cfg.sendgridFromEmail, name: 'HireEase Services' },
+          subject,
+          content: [
+            { type: 'text/plain', value: textContent },
+            { type: 'text/html', value: htmlContent }
+          ]
+        })
+      });
+
+      if (res.ok) {
+        provider = 'sendgrid';
+        delivered = true;
+        deliveryStatus = 'sent';
+      } else {
+        const errText = await res.text().catch(() => '');
+        errorMsg = errText || `SendGrid returned status ${res.status}`;
+        console.warn('SendGrid API error:', errorMsg);
+      }
+    } catch (err: any) {
+      errorMsg = err?.message || 'SendGrid network error';
+      console.warn('SendGrid delivery exception:', errorMsg);
+    }
+  }
+
+  try {
+    await d.prepare(`
+      INSERT INTO outbox_emails (id, recipient_email, recipient_name, subject, text_content, html_content, status, sent_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      emailId,
+      recipientEmail,
+      recipientName,
+      subject,
+      textContent,
+      htmlContent,
+      deliveryStatus,
+      now
+    ).run();
+  } catch (err) {
+    console.warn('Could not persist outbox_emails record:', err);
+  }
+
+  return {
+    success: true,
+    delivered,
+    emailId,
+    recipient: recipientEmail,
+    provider,
+    error: errorMsg
+  };
 }
 
 /**
@@ -164,7 +350,6 @@ export async function sendCandidateApprovalEmail({
   company,
   applicationId
 }: SendApprovalEmailOptions): Promise<EmailResult> {
-  const d = getDb();
   const emailId = 'eml_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const subject = `🎉 Congratulations! Your application for ${jobTitle} at ${company} has been approved`;
   const htmlContent = buildApprovalEmailHtml({
@@ -175,71 +360,17 @@ export async function sendCandidateApprovalEmail({
   });
   const textContent = `Congratulations ${candidateName}!\n\nYour application for ${jobTitle} at ${company} has been approved by the HireEase Recruitment Team.\n\nNext Steps:\nOur talent recruiter will reach out within 24-48 hours with interview coordinates.\n\nTrack your progress at: http://localhost:5173/dashboard\n\nRef: #${applicationId.slice(0, 8).toUpperCase()}\n\nHireEase Services`;
 
-  const now = new Date().toISOString();
-  const resendApiKey = typeof process !== 'undefined' ? process.env?.RESEND_API_KEY : undefined;
-
-  let provider: 'resend' | 'outbox' = 'outbox';
-  let deliveryStatus = 'sent';
-  let errorMsg: string | undefined;
-
-  if (resendApiKey && resendApiKey.startsWith('re_')) {
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          from: 'HireEase Services <onboarding@resend.dev>',
-          to: [candidateEmail],
-          subject,
-          html: htmlContent,
-          text: textContent
-        })
-      });
-
-      if (res.ok) {
-        provider = 'resend';
-      } else {
-        const errJson = await res.json().catch(() => ({}));
-        console.warn('Resend API notice:', errJson);
-        deliveryStatus = 'logged_outbox';
-      }
-    } catch (err: any) {
-      console.warn('Resend delivery exception:', err?.message);
-      deliveryStatus = 'logged_outbox';
-      errorMsg = err?.message;
-    }
-  }
-
-  try {
-    await d.prepare(`
-      INSERT INTO outbox_emails (id, recipient_email, recipient_name, subject, text_content, html_content, status, sent_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      emailId,
-      candidateEmail,
-      candidateName,
-      subject,
-      textContent,
-      htmlContent,
-      deliveryStatus,
-      now
-    ).run();
-  } catch (err) {
-    console.warn('Could not persist outbox_emails record:', err);
-  }
-
-  console.log(`[HireEase Email] Dispatched candidate approval email to ${candidateEmail} for role "${jobTitle}" at "${company}". Status: ${deliveryStatus}`);
-
-  return {
-    success: true,
+  const result = await dispatchEmail({
     emailId,
-    recipient: candidateEmail,
-    provider,
-    error: errorMsg
-  };
+    recipientEmail: candidateEmail,
+    recipientName: candidateName,
+    subject,
+    htmlContent,
+    textContent
+  });
+
+  console.log(`[HireEase Email] Approval email to ${candidateEmail} (${result.provider}, delivered=${result.delivered})`);
+  return result;
 }
 
 /**
@@ -337,73 +468,20 @@ export async function sendOtpVerificationEmail({
   candidateName,
   otp
 }: SendOtpEmailOptions): Promise<EmailResult> {
-  const d = getDb();
   const emailId = 'eml_otp_' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
   const subject = `Your HireEase Verification Code: ${otp}`;
   const htmlContent = buildOtpEmailHtml({ candidateName, otp });
   const textContent = `Hello ${candidateName},\n\nYour HireEase verification code is: ${otp}\n\nThis code expires in 15 minutes. Enter this code to verify your candidate account.\n\nHireEase Services`;
-  const now = new Date().toISOString();
 
-  const resendApiKey = typeof process !== 'undefined' ? process.env?.RESEND_API_KEY : undefined;
-  let provider: 'resend' | 'outbox' = 'outbox';
-  let deliveryStatus = 'sent';
-  let errorMsg: string | undefined;
-
-  if (resendApiKey && resendApiKey.startsWith('re_')) {
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          from: 'HireEase Services <onboarding@resend.dev>',
-          to: [candidateEmail],
-          subject,
-          html: htmlContent,
-          text: textContent
-        })
-      });
-
-      if (res.ok) {
-        provider = 'resend';
-      } else {
-        const errJson = await res.json().catch(() => ({}));
-        console.warn('Resend API notice for OTP:', errJson);
-        deliveryStatus = 'logged_outbox';
-      }
-    } catch (err: any) {
-      deliveryStatus = 'logged_outbox';
-      errorMsg = err?.message;
-    }
-  }
-
-  try {
-    await d.prepare(`
-      INSERT INTO outbox_emails (id, recipient_email, recipient_name, subject, text_content, html_content, status, sent_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      emailId,
-      candidateEmail,
-      candidateName,
-      subject,
-      textContent,
-      htmlContent,
-      deliveryStatus,
-      now
-    ).run();
-  } catch (err) {
-    console.warn('Could not persist OTP email into outbox_emails:', err);
-  }
-
-  console.log(`[HireEase OTP] Verification code for ${candidateEmail}: [ ${otp} ] (Status: ${deliveryStatus})`);
-
-  return {
-    success: true,
+  const result = await dispatchEmail({
     emailId,
-    recipient: candidateEmail,
-    provider,
-    error: errorMsg
-  };
+    recipientEmail: candidateEmail,
+    recipientName: candidateName,
+    subject,
+    htmlContent,
+    textContent
+  });
+
+  console.log(`[HireEase OTP] Verification code for ${candidateEmail}: [ ${otp} ] (Provider: ${result.provider}, Delivered: ${result.delivered})`);
+  return result;
 }
